@@ -625,3 +625,45 @@ class TestCatchAllErrorHandler:
         assert "secret" not in result["message"]
         assert "password" not in result["message"]
         assert "internal error" in result["message"].lower()
+
+
+# ---------------------------------------------------------------------------
+# tp_get_peaks: advertised pr_type values must match what validation accepts
+# ---------------------------------------------------------------------------
+
+
+class TestGetPeaksSchema:
+    def _peaks_tool(self):
+        from tp_mcp.server import TOOLS
+
+        return next(t for t in TOOLS if t.name == "tp_get_peaks")
+
+    def test_pr_type_description_lists_every_valid_value(self):
+        from tp_mcp.tools.peaks import BIKE_PR_TYPES, RUN_PR_TYPES
+
+        desc = self._peaks_tool().input_schema["properties"]["pr_type"]["description"]
+        for value in BIKE_PR_TYPES + RUN_PR_TYPES:
+            assert value in desc, f"{value} missing from pr_type description"
+
+    def test_description_states_real_default_days(self):
+        tool = self._peaks_tool()
+        assert tool.input_schema["properties"]["days"]["default"] == 3650
+        assert "default 3650" in tool.description
+        assert "default 90" not in tool.description
+
+    @pytest.mark.asyncio
+    async def test_run_half_marathon_accepted(self):
+        peaks_response = APIResponse(success=True, data=[])
+
+        with patch("tp_mcp.tools.peaks.TPClient") as mock_client:
+            mock_instance = AsyncMock()
+            mock_instance.ensure_athlete_id = AsyncMock(return_value=123)
+            mock_instance.get = AsyncMock(return_value=peaks_response)
+            mock_client.return_value.__aenter__.return_value = mock_instance
+
+            result = _parse_result(
+                await call_tool("tp_get_peaks", {"sport": "Run", "pr_type": "speedHalfMarathon"})
+            )
+
+        assert result["records"] == []
+        assert result["sport"] == "Run"
