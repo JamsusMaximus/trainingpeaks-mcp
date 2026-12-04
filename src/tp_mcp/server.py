@@ -115,6 +115,7 @@ from tp_mcp.tools import (
     tp_validate_structure,
 )
 from tp_mcp.tools.events import EVENT_TYPES
+from tp_mcp.tools.peaks import BIKE_PR_TYPES, RUN_PR_TYPES
 from tp_mcp.tools.workouts import SPORT_TYPE_MAP
 
 # Configure logging to stderr (stdout is used for MCP protocol)
@@ -525,15 +526,18 @@ TOOLS = [
     Tool(
         name="tp_get_peaks",
         description=(
-            "Get an athlete's top performances for one sport and PR type over a period (days, default 90). Bike "
-            "pr_type: power1min/5min/20min; Run: speed5K/10K/Half. For PRs from a single workout use "
-            "tp_get_workout_prs."
+            "Get an athlete's top performances for one sport and PR type over a period (days, default 3650 = "
+            "all-time). pr_type must be one of the exact values listed on the pr_type parameter. For PRs from a "
+            "single workout use tp_get_workout_prs."
         ),
         input_schema={
             "type": "object",
             "properties": {
                 "sport": {"type": "string", "enum": ["Bike", "Run"]},
-                "pr_type": {"type": "string", "description": "Bike: power1min/5min/20min. Run: speed5K/10K/Half"},
+                "pr_type": {
+                    "type": "string",
+                    "description": f"Exact value. Bike: {', '.join(BIKE_PR_TYPES)}. Run: {', '.join(RUN_PR_TYPES)}",
+                },
                 "days": {"type": "integer", "default": 3650},
             },
             "required": ["sport", "pr_type"],
