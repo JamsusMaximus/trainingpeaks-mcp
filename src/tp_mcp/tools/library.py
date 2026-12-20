@@ -438,6 +438,44 @@ async def tp_create_library_item(
             "library_id": lib_validated.workout_id,
         }
 
+async def tp_delete_library_item(library_id: str, item_id: str) -> dict[str, Any]:
+    try:
+        lib_validated = WorkoutIdInput(workout_id=library_id)
+        item_validated = WorkoutIdInput(workout_id=item_id)
+    except (ValidationError, ValueError) as e:
+        msg = format_validation_error(e) if isinstance(e, ValidationError) else str(e)
+        return {
+            "isError": True,
+            "error_code": "VALIDATION_ERROR",
+            "message": msg,
+        }
+
+    async with TPClient() as client:
+        athlete_id = await client.ensure_athlete_id()
+        if not athlete_id:
+            return {
+                "isError": True,
+                "error_code": "AUTH_INVALID",
+                "message": "Could not get athlete ID. Re-authenticate.",
+            }
+
+        response = await client.delete(
+            f"/exerciselibrary/v1/libraries/{lib_validated.workout_id}"
+            f"/items/{item_validated.workout_id}"
+        )
+
+        if response.is_error:
+            return {
+                "isError": True,
+                "error_code": response.error_code.value if response.error_code else "API_ERROR",
+                "message": response.message,
+            }
+
+        return {
+            "success": True,
+            "message": f"Item {item_validated.workout_id} deleted from library {lib_validated.workout_id}.",
+        }
+
 
 async def tp_update_library_item(
     library_id: str,

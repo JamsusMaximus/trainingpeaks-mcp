@@ -17,6 +17,7 @@ from tp_mcp.tools.strength import (
     tp_delete_strength_workout,
     tp_get_custom_exercise,
     tp_get_custom_exercises,
+    tp_get_exercise_history,
     tp_get_strength_summary,
     tp_get_strength_workout,
     tp_get_strength_workouts,
@@ -623,6 +624,34 @@ class TestCustomExercises:
     async def test_delete_not_found(self):
         r = await _with_api(_request_http(_resp(404, "Could not find exercise")), tp_delete_custom_exercise, "9")
         assert r["error_code"] == "NOT_FOUND"
+
+
+class TestExerciseHistory:
+    @pytest.mark.asyncio
+    async def test_history(self):
+        http = _request_http(_resp(200, [{
+            "workoutId": 42807992, "title": "Gym B", "prescribedDateTime": "2026-12-19T00:00:00",
+            "completedDateTime": "2026-12-19T10:38:54",
+            "prescriptions": [{
+                "exercise": {"id": "655591", "title": "Seated Calf Raise", "videoUrl": ""},
+                "coachNotes": "Pause at the top.", "compliancePercent": 100.0,
+                "sets": [{"isComplete": True, "parameterValues": [
+                    {"parameter": "Reps", "prescribedValue": "10", "executedValue": "12"}]}],
+            }],
+        }]))
+        r = await _with_api(http, tp_get_exercise_history, "655591", limit=500)
+        assert http.request.call_args.args[1].endswith(
+            f"/rx/activity/v1/analytics/{TEST_ATHLETE_ID}/exercise/655591?limit=50")
+        assert r["count"] == 1
+        session = r["sessions"][0]
+        assert session["workout_id"] == "42807992" and session["date"] == "2026-12-19T00:00:00"
+        assert session["prescriptions"][0]["sets"] == [
+            {"prescribed": {"Reps": "10"}, "executed": {"Reps": "12"}, "complete": True}]
+
+    @pytest.mark.asyncio
+    async def test_unused_exercise_is_empty(self):
+        r = await _with_api(_request_http(_resp(200, [])), tp_get_exercise_history, "1")
+        assert r == {"exercise_id": "1", "count": 0, "sessions": []}
 
 
 def _garmin_doc():

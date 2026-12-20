@@ -51,6 +51,7 @@ from tp_mcp.tools import (
     tp_delete_event,
     tp_delete_group,
     tp_delete_library,
+    tp_delete_library_item,
     tp_delete_note,
     tp_delete_strength_workout,
     tp_delete_workout,
@@ -63,6 +64,7 @@ from tp_mcp.tools import (
     tp_get_custom_exercises,
     tp_get_equipment,
     tp_get_events,
+    tp_get_exercise_history,
     tp_get_fitness,
     tp_get_focus_event,
     tp_get_libraries,
@@ -1145,13 +1147,28 @@ TOOLS = [
     Tool(
         name="tp_delete_library",
         description=(
-            "Permanently delete a library AND every template inside it - irreversible, and there is no per- "
-            "template delete. Schedule anything you want to keep first."
+            "Permanently delete a library AND every template inside it - irreversible. To remove one "
+            "template use tp_delete_library_item. Schedule anything you want to keep first."
         ),
         input_schema={
             "type": "object",
             "properties": {"library_id": {"type": "string"}},
             "required": ["library_id"],
+        },
+    ),
+    Tool(
+        name="tp_delete_library_item",
+        description=(
+            "Permanently delete one workout template from a library - irreversible. "
+            "IDs from tp_get_library_items. Workouts already scheduled from it stay on the calendar."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "library_id": {"type": "string"},
+                "item_id": {"type": "string"},
+            },
+            "required": ["library_id", "item_id"],
         },
     ),
     Tool(
@@ -1386,6 +1403,23 @@ TOOLS = [
         },
     ),
     Tool(
+        name="tp_get_exercise_history",
+        description=(
+            "Get the athlete's recent history for one strength exercise: the latest "
+            "workouts that used it, newest first, each with prescribed vs executed sets "
+            "(reps, weight, ...). Use it to see progression or pick the next load. "
+            "Exercise IDs from tp_search_exercises or tp_get_custom_exercises."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "exercise_id": {"type": "string", "description": "Exercise ID (built-in or custom)."},
+                "limit": {"type": "integer", "description": "Max workouts, 1-50 (default 10)."},
+            },
+            "required": ["exercise_id"],
+        },
+    ),
+    Tool(
         name="tp_get_custom_exercises",
         description=(
             "List the user's own custom strength exercises (id, title, muscle groups). "
@@ -1597,6 +1631,7 @@ _DESTRUCTIVE_TOOLS = {
     "tp_delete_event",
     "tp_delete_group",
     "tp_delete_library",
+    "tp_delete_library_item",
     "tp_delete_note",
     "tp_delete_strength_workout",
     "tp_delete_workout",
@@ -1867,6 +1902,11 @@ async def _h_update_strength(args):
 async def _h_delete_strength(args):
     return await tp_delete_strength_workout(workout_id=args["workout_id"])
 
+@_handler("tp_get_exercise_history")
+async def _h_get_exercise_history(args):
+    return await tp_get_exercise_history(
+        exercise_id=args["exercise_id"], limit=args.get("limit", 10))
+
 @_handler("tp_get_custom_exercises")
 async def _h_get_custom_exercises(args):
     return await tp_get_custom_exercises()
@@ -2100,6 +2140,10 @@ async def _h_create_lib(args): return await tp_create_library(name=args["name"])
 
 @_handler("tp_delete_library")
 async def _h_delete_lib(args): return await tp_delete_library(library_id=args["library_id"])
+
+@_handler("tp_delete_library_item")
+async def _h_delete_lib_item(args):
+    return await tp_delete_library_item(library_id=args["library_id"], item_id=args["item_id"])
 
 @_handler("tp_create_library_item")
 async def _h_create_lib_item(args):

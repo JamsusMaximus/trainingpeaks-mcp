@@ -42,6 +42,12 @@ Verified against the live API:
              objects an exercise may carry ({parameter, title, unit, category, range})
     A workout prescription needs only `exercise: {id, title, parameters: []}` for
     a custom id too; the server enriches it exactly like a built-in one.
+  • exercise history (probed 2026-12-20, live API):
+      GET /rx/activity/v1/analytics/{calendarId}/exercise/{exerciseId}?limit=N
+      → bare list, newest first, of {workoutId, title, prescribedDateTime,
+      completedDateTime, prescriptions[]} with the same prescription shape as a
+      workout detail. Without `limit` it returns one entry; an unused or unknown
+      exercise id returns [].
   • a prescription must declare its own `parameters` (the prescribed columns),
     distinct from the exercise's library parameters and each set's values;
   • parameter metadata may be minimal (`{parameter, inputFormat}`);
@@ -1124,3 +1130,30 @@ async def tp_delete_custom_exercise(exercise_id: str) -> dict[str, Any]:
     if err:
         return err
     return {"deleted": True, "exercise_id": eid}
+
+
+async def tp_get_exercise_history(exercise_id: str, limit: int = 10) -> dict[str, Any]:
+    eid = str(exercise_id).strip()
+    if not eid:
+        return _err("VALIDATION_ERROR", "exercise_id is required.")
+    limit = max(1, min(int(limit or 10), 50))
+    async with TPClient() as client:
+        athlete_id, access, err = await _access(client)
+        if err or not access:
+            return err or _err("AUTH_INVALID", "No access token available. Re-authenticate.")
+        data, err = await _exercise_call(
+            access, "GET", f"analytics/{athlete_id}/exercise/{eid}?limit={limit}"
+        )
+    if err:
+        return err
+    sessions = [
+        {
+            "workout_id": str(w.get("workoutId")),
+            "title": w.get("title"),
+            "date": w.get("prescribedDateTime"),
+            "completed": w.get("completedDateTime"),
+            "prescriptions": [_fmt_prescription(p) for p in w.get("prescriptions") or []],
+        }
+        for w in data or []
+    ]
+    return {"exercise_id": eid, "count": len(sessions), "sessions": sessions}
