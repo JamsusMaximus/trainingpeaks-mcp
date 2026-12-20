@@ -132,13 +132,17 @@ honoured exactly. They update a **threshold** (FTP / LTHR / threshold pace).
 ### Strength Workouts
 | Tool | Description |
 |------|-------------|
-| `tp_search_exercises` | Search the built-in strength exercise library by name (offline) |
+| `tp_search_exercises` | Search the strength exercise library by name: built-in plus your custom exercises |
 | `tp_create_strength_workout` | Create a structured strength/gym workout (blocks of exercises with sets and parameters) |
 | `tp_get_strength_summary` | Get a strength workout's compliance summary (blocks/prescriptions/sets completed) |
 | `tp_get_strength_workouts` | List strength/gym workouts in a date range (they don't appear in `tp_get_workouts`) |
 | `tp_get_strength_workout` | Get a strength workout's full detail: blocks, exercises, sets, prescribed vs executed weights |
 | `tp_update_strength_workout` | Update a strength workout in place (replace/append blocks, retitle, mark complete) - preserves Garmin TSS and FIT files, so use this rather than delete-and-recreate on device-synced workouts |
 | `tp_delete_strength_workout` | Delete a strength workout by ID |
+| `tp_get_custom_exercises` | List your own custom strength exercises |
+| `tp_get_custom_exercise` | Get one exercise's detail: instructions, video, parameters, muscle groups |
+| `tp_save_custom_exercise` | Create a custom strength exercise, or update one by ID (Premium) |
+| `tp_delete_custom_exercise` | Delete a custom strength exercise by ID |
 
 ### Athlete Groups (coach accounts)
 | Tool | Description |

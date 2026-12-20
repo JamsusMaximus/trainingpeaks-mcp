@@ -13,10 +13,14 @@ from tp_mcp.tools.strength import (
     _min,
     _validate_blocks,
     tp_create_strength_workout,
+    tp_delete_custom_exercise,
     tp_delete_strength_workout,
+    tp_get_custom_exercise,
+    tp_get_custom_exercises,
     tp_get_strength_summary,
     tp_get_strength_workout,
     tp_get_strength_workouts,
+    tp_save_custom_exercise,
     tp_search_exercises,
     tp_update_strength_workout,
 )
@@ -50,7 +54,70 @@ def _mock_http(status_code, json_data):
 # ── Offline exercise search ──────────────────────────────────────────────────
 
 
+def _resp(status_code, json_data):
+    resp = MagicMock()
+    resp.status_code = status_code
+    resp.json.return_value = json_data
+    resp.text = str(json_data)
+    return resp
+
+
+_LIBRARY = {"data": {"exercises": [
+    {"exerciseId": "1", "title": "Air Squat", "canEdit": False, "ownerId": None,
+     "searchAttributes": {"primaryMuscleGroups": ["Hamstrings"], "secondaryMuscleGroups": ["Quads"]}},
+    {"exerciseId": "655591", "title": "Seated Calf Raise", "canEdit": True, "ownerId": TEST_ATHLETE_ID,
+     "searchAttributes": {"primaryMuscleGroups": ["Calves"], "secondaryMuscleGroups": []}},
+], "blocks": [], "muscleGroups": []}, "errors": {}}
+
+_CUSTOM = {
+    "id": "655591", "ownerId": TEST_ATHLETE_ID, "title": "Seated Calf Raise", "videoUrl": "",
+    "instructions": "Sit.", "canEdit": True,
+    "parameters": [{"parameter": "Reps", "title": "Reps", "category": "Reps", "range": None, "id": "1159979",
+                    "unit": {"title": "Reps", "abbreviation": "", "unit": "Reps"}}],
+    "primaryMuscleGroups": ["Calves"], "secondaryMuscleGroups": [],
+}
+
+_PARAMETERS = [
+    {"parameter": "Reps", "title": "Reps", "category": "Reps", "range": None,
+     "unit": {"title": "Reps", "abbreviation": "", "unit": "Reps"}},
+    {"parameter": "WeightKg", "title": "Weight kg", "category": "Weight", "range": None,
+     "unit": {"title": "Kilograms", "abbreviation": "kg", "unit": "Kilograms"}},
+]
+
+
+async def _with_api(http, tool, *args, **kwargs):
+    with patch("tp_mcp.tools.strength.TPClient") as mtp:
+        mtp.return_value.__aenter__.return_value = _mock_tp_client()
+        with patch("tp_mcp.tools.strength.httpx.AsyncClient") as mh:
+            mh.return_value.__aenter__.return_value = http
+            return await tool(*args, **kwargs)
+
+
+def _request_http(*responses):
+    http = AsyncMock()
+    http.request.side_effect = list(responses)
+    return http
+
+
 class TestSearchExercises:
+    @pytest.fixture(autouse=True)
+    def _offline(self):
+        with patch("tp_mcp.tools.strength.TPClient", side_effect=RuntimeError("offline")):
+            yield
+
+    @pytest.mark.asyncio
+    async def test_custom_exercises_from_live_library(self):
+        r = await _with_api(_request_http(_resp(200, _LIBRARY)), tp_search_exercises, "calf raise", limit=2)
+        first, second = r["exercises"]
+        assert first["id"] == "655591" and first["custom"] is True
+        assert first["muscle_groups"] == ["Calves"]
+        assert "custom" not in second
+
+    @pytest.mark.asyncio
+    async def test_live_failure_falls_back_to_baked(self):
+        r = await _with_api(_request_http(_resp(500, {})), tp_search_exercises, "air squat")
+        assert r["exercises"][0]["id"] == "1"
+
     @pytest.mark.asyncio
     async def test_name_match_exact_first(self):
         r = await tp_search_exercises("air squat")
@@ -114,6 +181,10 @@ class TestValidation:
     def test_unknown_exercise(self):
         err = _validate_blocks([{"type": "SingleExercise", "exercises": [{"id": "999999", "sets": [{"Reps": "8"}]}]}])
         assert err and "not in the exercise library" in err
+
+    def test_live_library_id_accepted(self):
+        blocks = [{"type": "SingleExercise", "exercises": [{"id": "655591", "sets": [{"Reps": "8"}]}]}]
+        assert _validate_blocks(blocks, {"655591": {"id": "655591", "title": "Seated Calf Raise"}}) is None
 
     def test_unknown_parameter(self):
         err = _validate_blocks([{"type": "SingleExercise", "exercises": [{"id": "1", "sets": [{"Repz": "8"}]}]}])
@@ -199,11 +270,29 @@ class TestCreate:
         assert r["total_sets"] == 1
 
     @pytest.mark.asyncio
-    async def test_validation_blocks_before_network(self):
-        # Unknown exercise → VALIDATION_ERROR, no client touched.
+    async def test_unknown_exercise_rejected_after_live_lookup(self):
         blocks = [{"type": "SingleExercise", "exercises": [{"id": "0", "sets": [{"Reps": "8"}]}]}]
-        r = await tp_create_strength_workout(date="2027-01-06", title="x", blocks=blocks)
+        http = _request_http(_resp(200, _LIBRARY))
+        r = await _with_api(http, tp_create_strength_workout, date="2027-01-06", title="x", blocks=blocks)
         assert r["error_code"] == "VALIDATION_ERROR"
+        http.post.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_custom_exercise_id(self):
+        blocks = [{"type": "SingleExercise", "exercises": [{"id": "655591", "sets": [{"Reps": "10"}]}]}]
+        http = _request_http(_resp(200, _LIBRARY))
+        http.post.return_value = _resp(200, {"data": {"id": "555"}})
+        r = await _with_api(http, tp_create_strength_workout, date="2027-01-06", title="Day", blocks=blocks)
+        assert r["workout_id"] == "555"
+        sent = http.post.call_args.kwargs["json"]["blocks"][0]["prescriptions"][0]["exercise"]
+        assert sent == {"id": "655591", "title": "Seated Calf Raise", "parameters": []}
+
+    @pytest.mark.asyncio
+    async def test_built_in_ids_skip_live_lookup(self):
+        blocks = [{"type": "SingleExercise", "exercises": [{"id": "1", "sets": [{"Reps": "10"}]}]}]
+        http = _mock_http(200, {"data": {"id": "555"}})
+        await _with_api(http, tp_create_strength_workout, date="2027-01-06", title="Day", blocks=blocks)
+        http.request.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_api_error_surfaces_server_validation(self):
@@ -424,6 +513,118 @@ class TestListAndDetail:
 # ── Update (in-place upsert) ─────────────────────────────────────────────────
 
 
+class TestCustomExercises:
+    @pytest.mark.asyncio
+    async def test_list_returns_only_own(self):
+        r = await _with_api(_request_http(_resp(200, _LIBRARY)), tp_get_custom_exercises)
+        assert r == {"count": 1, "exercises": [
+            {"id": "655591", "title": "Seated Calf Raise", "muscle_groups": ["Calves"]}]}
+
+    @pytest.mark.asyncio
+    async def test_get(self):
+        http = _request_http(_resp(200, {"data": _CUSTOM}))
+        r = await _with_api(http, tp_get_custom_exercise, "655591")
+        assert r["title"] == "Seated Calf Raise"
+        assert r["parameters"] == ["Reps"]
+        assert r["custom"] is True
+        assert http.request.call_args.args[0] == "GET"
+        assert http.request.call_args.args[1].endswith("/rx/activity/v1/exercises/655591")
+
+    @pytest.mark.asyncio
+    async def test_get_not_found(self):
+        r = await _with_api(_request_http(_resp(404, "Could not find exercise")), tp_get_custom_exercise, "9")
+        assert r["error_code"] == "NOT_FOUND"
+
+    @pytest.mark.asyncio
+    async def test_create_posts_blank_model_then_puts(self):
+        blank = {"id": "0af4067d-uuid", "ownerId": TEST_ATHLETE_ID, "title": "", "videoUrl": "",
+                 "instructions": "", "parameters": [], "primaryMuscleGroups": None, "canEdit": True}
+        saved = dict(blank, id="735115", title="Cable Chop", parameters=_PARAMETERS,
+                     primaryMuscleGroups=["LowerBack"])
+        http = _request_http(_resp(200, {"data": blank}), _resp(200, _PARAMETERS), _resp(200, {"data": saved}))
+        r = await _with_api(
+            http, tp_save_custom_exercise, title=" Cable Chop ",
+            parameters=["Reps", "WeightKg"], primary_muscle_groups=["Lower Back"])
+        assert r["id"] == "735115" and r["created"] is True
+        assert [c.args[:2] for c in http.request.call_args_list] == [
+            ("POST", "https://api.peakswaresb.com/rx/activity/v1/exercises"),
+            ("GET", "https://api.peakswaresb.com/rx/activity/v1/parameters/exercise"),
+            ("PUT", "https://api.peakswaresb.com/rx/activity/v1/exercises"),
+        ]
+        body = http.request.call_args.kwargs["json"]
+        assert body["id"] == "0af4067d-uuid"
+        assert body["title"] == "Cable Chop"
+        assert body["parameters"] == _PARAMETERS
+        assert body["primaryMuscleGroups"] == ["LowerBack"]
+
+    @pytest.mark.asyncio
+    async def test_update_changes_only_given_fields(self):
+        http = _request_http(_resp(200, {"data": dict(_CUSTOM)}), _resp(200, {"data": _CUSTOM}))
+        r = await _with_api(http, tp_save_custom_exercise, exercise_id="655591", instructions="New.")
+        assert r["created"] is False
+        body = http.request.call_args.kwargs["json"]
+        assert body == dict(_CUSTOM, instructions="New.")
+
+    @pytest.mark.asyncio
+    async def test_update_keeps_existing_parameter_ids(self):
+        http = _request_http(
+            _resp(200, {"data": dict(_CUSTOM)}), _resp(200, _PARAMETERS), _resp(200, {"data": _CUSTOM}))
+        await _with_api(http, tp_save_custom_exercise, exercise_id="655591", parameters=["WeightKg", "Reps"])
+        sent = http.request.call_args.kwargs["json"]["parameters"]
+        assert [p.get("id") for p in sent] == [None, "1159979"]
+
+    @pytest.mark.asyncio
+    async def test_built_in_exercise_not_editable(self):
+        http = _request_http(_resp(200, {"data": dict(_CUSTOM, id="1", canEdit=False)}))
+        r = await _with_api(http, tp_save_custom_exercise, exercise_id="1", title="Mine")
+        assert r["error_code"] == "VALIDATION_ERROR"
+        assert http.request.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_unknown_parameter(self):
+        http = _request_http(_resp(200, {"data": dict(_CUSTOM)}), _resp(200, _PARAMETERS))
+        r = await _with_api(http, tp_save_custom_exercise, exercise_id="655591", parameters=["Repz"])
+        assert r["error_code"] == "VALIDATION_ERROR" and "Repz" in r["message"]
+
+    @pytest.mark.asyncio
+    async def test_non_premium_account(self):
+        http = _request_http(_resp(200, {"data": dict(_CUSTOM)}), _resp(403, "Forbidden"))
+        r = await _with_api(http, tp_save_custom_exercise, exercise_id="655591", title="x")
+        assert r["error_code"] == "PREMIUM_REQUIRED"
+
+    @pytest.mark.asyncio
+    async def test_server_field_errors_surface(self):
+        http = _request_http(
+            _resp(200, {"data": dict(_CUSTOM)}),
+            _resp(400, {"data": {}, "errors": {"videoUrl": ["URL is invalid"]}}))
+        r = await _with_api(http, tp_save_custom_exercise, exercise_id="655591", video_url="nope")
+        assert r["error_code"] == "API_ERROR" and "URL is invalid" in r["message"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kwargs", [
+        {},
+        {"exercise_id": "655591", "title": " "},
+        {"title": "x" * 129},
+        {"title": "x", "parameters": ["Reps", "WeightKg", "RPE", "Duration"]},
+        {"title": "x", "primary_muscle_groups": ["Neck"]},
+    ])
+    async def test_validation_before_network(self, kwargs):
+        r = await tp_save_custom_exercise(**kwargs)
+        assert r["error_code"] == "VALIDATION_ERROR"
+
+    @pytest.mark.asyncio
+    async def test_delete(self):
+        http = _request_http(_resp(200, {"data": 735115, "errors": {}}))
+        r = await _with_api(http, tp_delete_custom_exercise, "735115")
+        assert r == {"deleted": True, "exercise_id": "735115"}
+        assert http.request.call_args.args[0] == "DELETE"
+
+    @pytest.mark.asyncio
+    async def test_delete_not_found(self):
+        r = await _with_api(_request_http(_resp(404, "Could not find exercise")), tp_delete_custom_exercise, "9")
+        assert r["error_code"] == "NOT_FOUND"
+
+
 def _garmin_doc():
     """A device-synced workout as the live API returns it: telemetry, no blocks.
 
@@ -621,3 +822,13 @@ class TestUpdateStrength:
         r = await self._run(http, workout_id="24373159", blocks=_BLOCKS)
         assert r["error_code"] == "API_ERROR"
         assert "bad" in r["message"]
+
+    @pytest.mark.asyncio
+    async def test_custom_exercise_id(self):
+        http = _mock_get_then_post(_garmin_doc())
+        http.request.return_value = _resp(200, _LIBRARY)
+        blocks = [{"type": "SingleExercise", "exercises": [{"id": "655591", "sets": [{"Reps": "10"}]}]}]
+        r = await self._run(http, workout_id="24373159", blocks=blocks)
+        assert "error_code" not in r
+        sent = _posted(http)["blocks"][0]["prescriptions"][0]["exercise"]
+        assert sent == {"id": "655591", "title": "Seated Calf Raise", "parameters": []}
