@@ -34,6 +34,7 @@ from tp_mcp.tools import (
     tp_analyze_workout,
     tp_apply_training_plan,
     tp_auth_status,
+    tp_copy_strength_workout,
     tp_copy_workout,
     tp_create_availability,
     tp_create_equipment,
@@ -1300,7 +1301,7 @@ TOOLS = [
                         "Parameters: Reps, RepsPerSide, WeightKg, WeightLb, "
                         "WeightPerSideKg, WeightPerSideLb, WeightPercentage, Duration "
                         "(seconds), DistanceMeters/Km/Ft/Yd/Miles, HeightCm/M/In/Ft, "
-                        "RPE, Watts, VelocityMetersPerSec, Cals. Superset/Circuit blocks "
+                        "RPE, RIR, Watts, VelocityMetersPerSec, Cals. Superset/Circuit blocks "
                         "require the same number of sets for every exercise."
                     ),
                 },
@@ -1340,7 +1341,9 @@ TOOLS = [
         description=(
             "Get a strength workout's full detail by ID: blocks, exercises, and "
             "sets with prescribed vs executed values (Reps, WeightKg, …), plus "
-            "RPE, feel and compliance. Get IDs from tp_get_strength_workouts."
+            "RPE, feel, compliance, the comment thread and the private note. Each "
+            "exercise carries its exercise_id for tp_update_strength_workout "
+            "exercise_edits. Get IDs from tp_get_strength_workouts."
         ),
         input_schema={
             "type": "object",
@@ -1351,7 +1354,8 @@ TOOLS = [
     Tool(
         name="tp_update_strength_workout",
         description=(
-            "Update an existing strength workout in place: replace or append blocks, "
+            "Update an existing strength workout in place: move it to another date, "
+            "edit or remove single exercises (exercise_edits), replace or append blocks, "
             "retitle, or mark it complete. Preserves everything else, including "
             "Garmin-derived TSS and the attached FIT file — so this is the correct "
             "way to fill in a device-synced workout that arrived with no structure. "
@@ -1370,6 +1374,20 @@ TOOLS = [
                         "Omit to leave the existing structure untouched."
                     ),
                 },
+                "exercise_edits": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": (
+                        "Partial edits that leave the other exercises untouched. Each item: "
+                        "{id: '<exercise_id from tp_get_strength_workout>', sets?: "
+                        "[{<param>: <value>}, ...] (replaces that exercise's sets), notes?: "
+                        "string, remove?: true (drops the exercise), block?: 0-based block "
+                        "index, needed only when the exercise is in several blocks}. "
+                        "Cannot be combined with blocks."
+                    ),
+                },
+                "date": {"type": "string", "description": "Move the workout to this date, YYYY-MM-DD."},
+                "start_time": {"type": "string", "description": "Planned start time, HH:MM (24-hour)."},
                 "title": {"type": "string", "description": "Optional new title."},
                 "instructions": {"type": "string", "description": "Optional new instructions."},
                 "mode": {
@@ -1387,10 +1405,31 @@ TOOLS = [
                 },
                 "dry_run": {
                     "type": "boolean",
-                    "description": "Report what would change without writing.",
+                    "description": (
+                        "Report what would change without writing, including the resolved "
+                        "exercise titles and set counts."
+                    ),
                 },
             },
             "required": ["workout_id"],
+        },
+    ),
+    Tool(
+        name="tp_copy_strength_workout",
+        description=(
+            "Copy a strength workout to a new date as a fresh, uncompleted plan: same "
+            "blocks, exercises, prescribed sets, notes and instructions. Then adjust "
+            "loads with tp_update_strength_workout exercise_edits. Repeating the call "
+            "creates a duplicate."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "workout_id": {"type": "string", "description": "Source strength workout ID."},
+                "date": {"type": "string", "description": "Target date YYYY-MM-DD."},
+                "title": {"type": "string", "description": "Optional title override."},
+            },
+            "required": ["workout_id", "date"],
         },
     ),
     Tool(
@@ -1646,6 +1685,7 @@ _NON_IDEMPOTENT_WRITES = {
     "tp_add_note_comment",
     "tp_add_workout_comment",
     "tp_apply_training_plan",
+    "tp_copy_strength_workout",
     "tp_copy_workout",
     "tp_create_availability",
     "tp_create_equipment",
@@ -1896,7 +1936,14 @@ async def _h_update_strength(args):
         title=args.get("title"), instructions=args.get("instructions"),
         mode=args.get("mode", "replace"),
         mark_complete=bool(args.get("mark_complete", False)),
-        dry_run=bool(args.get("dry_run", False)))
+        dry_run=bool(args.get("dry_run", False)),
+        date=args.get("date"), start_time=args.get("start_time"),
+        exercise_edits=args.get("exercise_edits"))
+
+@_handler("tp_copy_strength_workout")
+async def _h_copy_strength(args):
+    return await tp_copy_strength_workout(
+        workout_id=args["workout_id"], date=args["date"], title=args.get("title"))
 
 @_handler("tp_delete_strength_workout")
 async def _h_delete_strength(args):

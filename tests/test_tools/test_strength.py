@@ -6,12 +6,15 @@ import pytest
 
 from tp_mcp.client.http import APIResponse
 from tp_mcp.tools.strength import (
+    _apply_exercise_edits,
+    _blocks_as_input,
     _build_payload,
     _fmt_set,
     _fmt_workout_detail,
     _input_format,
     _min,
     _validate_blocks,
+    tp_copy_strength_workout,
     tp_create_strength_workout,
     tp_delete_custom_exercise,
     tp_delete_strength_workout,
@@ -108,9 +111,11 @@ class TestSearchExercises:
 
     @pytest.mark.asyncio
     async def test_custom_exercises_from_live_library(self):
-        r = await _with_api(_request_http(_resp(200, _LIBRARY)), tp_search_exercises, "calf raise", limit=2)
+        http = _request_http(_resp(200, _LIBRARY), _resp(200, {"data": _CUSTOM}))
+        r = await _with_api(http, tp_search_exercises, "calf raise", limit=2)
         first, second = r["exercises"]
         assert first["id"] == "655591" and first["custom"] is True
+        assert first["parameters"] == ["Reps"]
         assert first["muscle_groups"] == ["Calves"]
         assert "custom" not in second
 
@@ -861,3 +866,154 @@ class TestUpdateStrength:
         assert "error_code" not in r
         sent = _posted(http)["blocks"][0]["prescriptions"][0]["exercise"]
         assert sent == {"id": "655591", "title": "Seated Calf Raise", "parameters": []}
+
+
+def _set(done=False, **values):
+    return {"id": "s", "isComplete": done, "parameterValues": [
+        {"parameter": p, "prescribedValue": v, "executedValue": v if done else None}
+        for p, v in values.items()]}
+
+
+def _planned_doc():
+    doc = _garmin_doc()
+    doc["blocks"] = [
+        {"id": "b0", "blockType": "SingleExercise", "title": "Squat", "prescriptions": [
+            {"id": "p0", "exercise": {"id": "1", "title": "Air Squat"}, "coachNotes": "deep",
+             "sets": [_set(Reps="5", WeightKg="60"), _set(Reps="5", WeightKg="60")]}]},
+        {"id": "b1", "blockType": "Superset", "prescriptions": [
+            {"id": "p1", "exercise": {"id": "655591", "title": "Seated Calf Raise"},
+             "sets": [_set(Reps="12"), _set(Reps="12")]},
+            {"id": "p2", "exercise": {"id": "2", "title": "Hamstring Slide"},
+             "sets": [_set(Reps="8"), _set(Reps="8")]}]},
+    ]
+    return doc
+
+
+class TestExerciseEdits:
+    def test_sets_replaced_for_one_exercise_only(self):
+        blocks = _planned_doc()["blocks"]
+        assert _apply_exercise_edits(blocks, [{"id": "1", "sets": [{"Reps": 5, "WeightKg": 65}]}]) is None
+        squat = blocks[0]["prescriptions"][0]
+        assert squat["id"] == "p0" and squat["coachNotes"] == "deep"
+        assert [pv["prescribedValue"] for pv in squat["sets"][0]["parameterValues"]] == ["5", "65"]
+        assert len(squat["sets"]) == 1
+        assert blocks[1]["prescriptions"][0]["sets"][0]["id"] == "s"
+
+    def test_remove_drops_exercise_and_emptied_block(self):
+        blocks = _planned_doc()["blocks"]
+        assert _apply_exercise_edits(blocks, [{"id": "2", "remove": True}, {"id": "1", "remove": True}]) is None
+        assert [b["id"] for b in blocks] == ["b1"]
+        assert [p["id"] for p in blocks[0]["prescriptions"]] == ["p1"]
+
+    def test_unknown_exercise(self):
+        assert "not in this workout" in _apply_exercise_edits(_planned_doc()["blocks"], [{"id": "999", "remove": True}])
+
+    def test_same_exercise_in_two_blocks_needs_block(self):
+        blocks = _planned_doc()["blocks"]
+        blocks[1]["prescriptions"][1]["exercise"]["id"] = "1"
+        assert "pass `block`" in _apply_exercise_edits(blocks, [{"id": "1", "notes": "x"}])
+        assert _apply_exercise_edits(blocks, [{"id": "1", "notes": "x", "block": 1}]) is None
+        assert blocks[1]["prescriptions"][1]["coachNotes"] == "x"
+
+    def test_superset_must_keep_equal_sets(self):
+        err = _apply_exercise_edits(_planned_doc()["blocks"], [{"id": "2", "sets": [{"Reps": 8}]}])
+        assert "same number of sets" in err
+
+    def test_completed_sets_are_not_replaced(self):
+        blocks = _planned_doc()["blocks"]
+        blocks[0]["prescriptions"][0]["sets"][0]["isComplete"] = True
+        assert "completed sets" in _apply_exercise_edits(blocks, [{"id": "1", "sets": [{"Reps": 5}]}])
+
+    def test_bad_parameter_and_empty_edit(self):
+        blocks = _planned_doc()["blocks"]
+        assert "unknown parameter" in _apply_exercise_edits(blocks, [{"id": "1", "sets": [{"Rep": 5}]}])
+        assert "needs sets, notes or remove" in _apply_exercise_edits(blocks, [{"id": "1"}])
+
+
+class TestUpdateDateAndEdits(TestUpdateStrength):
+    @pytest.mark.asyncio
+    async def test_date_and_time_move_keeps_structure(self):
+        http = _mock_get_then_post(_planned_doc())
+        r = await self._run(http, workout_id="24373159", date="2026-12-26", start_time="07:30")
+        body = _posted(http)
+        assert body["prescribedDate"] == "2026-12-26" and body["prescribedStartTime"] == "07:30:00"
+        assert [b["id"] for b in body["blocks"]] == ["b0", "b1"]
+        assert r["changed"] == ["date", "start_time"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kwargs", [
+        {"date": "26/12/2026"}, {"start_time": "7am"},
+        {"blocks": _BLOCKS, "exercise_edits": [{"id": "1", "remove": True}]},
+    ])
+    async def test_bad_input_rejected_before_network(self, kwargs):
+        r = await tp_update_strength_workout(workout_id="1", **kwargs)
+        assert r["error_code"] == "VALIDATION_ERROR"
+
+    @pytest.mark.asyncio
+    async def test_edit_posts_recounted_document(self):
+        http = _mock_get_then_post(_planned_doc())
+        await self._run(http, workout_id="24373159", exercise_edits=[{"id": "2", "remove": True}])
+        assert _posted(http)["snapshot"]["totalSets"] == 4
+
+    @pytest.mark.asyncio
+    async def test_dry_run_echoes_resolved_titles(self):
+        http = _mock_get_then_post(_garmin_doc())
+        r = await self._run(http, workout_id="24373159", blocks=_BLOCKS, dry_run=True)
+        assert r["exercises"] == [{"block": 0, "id": "1", "title": "Air Squat", "sets": 2}]
+
+
+class TestCopyStrength:
+    def test_blocks_as_input_round_trips_to_create_shape(self):
+        doc = _planned_doc()
+        doc["blocks"][0]["prescriptions"][0]["sets"].append(
+            {"id": "extra", "parameterValues": [
+                {"parameter": "Reps", "prescribedValue": None, "executedValue": "4"}]})
+        blocks, catalogue = _blocks_as_input(doc)
+        assert _validate_blocks(blocks, catalogue) is None
+        assert blocks[0]["exercises"][0] == {
+            "id": "1", "notes": "deep",
+            "sets": [{"Reps": "5", "WeightKg": "60"}, {"Reps": "5", "WeightKg": "60"}, {"Reps": "4"}]}
+        assert catalogue["655591"]["title"] == "Seated Calf Raise"
+
+    @pytest.mark.asyncio
+    async def test_copy_posts_fresh_uncompleted_plan(self):
+        source = _planned_doc()
+        source["blocks"][0]["prescriptions"][0]["sets"][0] = _set(done=True, Reps="5", WeightKg="60")
+        http = _request_http(_resp(200, {"data": source}), _resp(200, {"data": {"id": 777}}))
+        r = await _with_api(http, tp_copy_strength_workout, "24373159", "2026-12-28")
+        body = http.request.call_args.kwargs["json"]
+        assert r["workout_id"] == "777" and r["date"] == "2026-12-28"
+        assert body["id"] != "24373159" and body["prescribedDate"] == "2026-12-28"
+        assert body["title"] == "Strength" and "completedTss" not in body
+        first = body["blocks"][0]["prescriptions"][0]["sets"][0]
+        assert "isComplete" not in first
+        assert all(pv["executedValue"] is None for pv in first["parameterValues"])
+        assert [e["title"] for e in r["exercises"]] == ["Air Squat", "Seated Calf Raise", "Hamstring Slide"]
+
+    @pytest.mark.asyncio
+    async def test_copy_rejects_bad_date_and_missing_source(self):
+        assert (await tp_copy_strength_workout("1", "soon"))["error_code"] == "VALIDATION_ERROR"
+        r = await _with_api(_request_http(_resp(404, {})), tp_copy_strength_workout, "1", "2026-12-28")
+        assert r["error_code"] == "NOT_FOUND" and "workout" in r["message"]
+
+
+class TestDetailExtras:
+    @pytest.mark.asyncio
+    async def test_detail_carries_exercise_ids_comments_and_note(self):
+        http = AsyncMock()
+        http.get.side_effect = [
+            _resp(200, {"data": _planned_doc()}),
+            _resp(200, {"workoutId": 1, "comments": [{"comment": "felt heavy"}], "people": []}),
+            _resp(200, {"workoutId": 1, "note": "12 depth jumps"}),
+        ]
+        r = await _with_api(http, tp_get_strength_workout, "24373159")
+        assert r["blocks"][0]["exercises"][0]["exercise_id"] == "1"
+        assert r["comments"] == [{"comment": "felt heavy"}]
+        assert r["private_note"] == "12 depth jumps"
+
+    @pytest.mark.asyncio
+    async def test_detail_survives_missing_note(self):
+        http = AsyncMock()
+        http.get.side_effect = [_resp(200, {"data": _planned_doc()}), _resp(500, {}), _resp(404, {})]
+        r = await _with_api(http, tp_get_strength_workout, "24373159")
+        assert r["comments"] == [] and r["private_note"] is None

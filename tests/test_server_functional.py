@@ -120,6 +120,7 @@ class TestListTools:
             "tp_get_strength_workout",
             "tp_get_exercise_history",
             "tp_update_strength_workout",
+            "tp_copy_strength_workout",
             "tp_delete_strength_workout",
             "tp_get_custom_exercises",
             "tp_get_custom_exercise",
