@@ -832,10 +832,12 @@ class TestUpdateStrength:
         assert r["error_code"] == "VALIDATION_ERROR"
 
     @pytest.mark.asyncio
-    async def test_invalid_blocks_rejected_before_network(self):
+    async def test_unknown_exercise_rejected_after_live_lookup(self):
         bad = [{"type": "SingleExercise", "exercises": [{"id": "0", "sets": [{"Reps": "8"}]}]}]
-        r = await tp_update_strength_workout(workout_id="1", blocks=bad)
+        http = _request_http(_resp(200, _LIBRARY))
+        r = await self._run(http, workout_id="1", blocks=bad)
         assert r["error_code"] == "VALIDATION_ERROR"
+        http.get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_missing_workout_is_not_found(self):
