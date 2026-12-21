@@ -34,6 +34,7 @@ from tp_mcp.tools import (
     tp_analyze_workout,
     tp_apply_training_plan,
     tp_auth_status,
+    tp_copy_strength_workout,
     tp_copy_workout,
     tp_create_availability,
     tp_create_equipment,
@@ -46,10 +47,12 @@ from tp_mcp.tools import (
     tp_create_workout,
     tp_create_zones,
     tp_delete_availability,
+    tp_delete_custom_exercise,
     tp_delete_equipment,
     tp_delete_event,
     tp_delete_group,
     tp_delete_library,
+    tp_delete_library_item,
     tp_delete_note,
     tp_delete_strength_workout,
     tp_delete_workout,
@@ -58,8 +61,11 @@ from tp_mcp.tools import (
     tp_get_athlete_settings,
     tp_get_atp,
     tp_get_availability,
+    tp_get_custom_exercise,
+    tp_get_custom_exercises,
     tp_get_equipment,
     tp_get_events,
+    tp_get_exercise_history,
     tp_get_fitness,
     tp_get_focus_event,
     tp_get_libraries,
@@ -97,6 +103,7 @@ from tp_mcp.tools import (
     tp_remove_athletes_from_group,
     tp_rename_group,
     tp_reorder_workouts,
+    tp_save_custom_exercise,
     tp_schedule_library_workout,
     tp_search_exercises,
     tp_set_workout_note,
@@ -1141,13 +1148,28 @@ TOOLS = [
     Tool(
         name="tp_delete_library",
         description=(
-            "Permanently delete a library AND every template inside it - irreversible, and there is no per- "
-            "template delete. Schedule anything you want to keep first."
+            "Permanently delete a library AND every template inside it - irreversible. To remove one "
+            "template use tp_delete_library_item. Schedule anything you want to keep first."
         ),
         input_schema={
             "type": "object",
             "properties": {"library_id": {"type": "string"}},
             "required": ["library_id"],
+        },
+    ),
+    Tool(
+        name="tp_delete_library_item",
+        description=(
+            "Permanently delete one workout template from a library - irreversible. "
+            "IDs from tp_get_library_items. Workouts already scheduled from it stay on the calendar."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "library_id": {"type": "string"},
+                "item_id": {"type": "string"},
+            },
+            "required": ["library_id", "item_id"],
         },
     ),
     Tool(
@@ -1237,9 +1259,11 @@ TOOLS = [
     Tool(
         name="tp_search_exercises",
         description=(
-            "Search the built-in strength exercise library by name (offline). "
-            "Returns library exercise IDs to use in tp_create_strength_workout, "
-            "plus each exercise's native parameters and a demo video URL."
+            "Search the strength exercise library by name: built-in exercises plus "
+            "the user's custom ones (marked custom: true). Returns exercise IDs to "
+            "use in tp_create_strength_workout, plus each built-in exercise's native "
+            "parameters and a demo video URL. Falls back to the built-in library "
+            "when the live library is unreachable."
         ),
         input_schema={
             "type": "object",
@@ -1277,7 +1301,7 @@ TOOLS = [
                         "Parameters: Reps, RepsPerSide, WeightKg, WeightLb, "
                         "WeightPerSideKg, WeightPerSideLb, WeightPercentage, Duration "
                         "(seconds), DistanceMeters/Km/Ft/Yd/Miles, HeightCm/M/In/Ft, "
-                        "RPE, Watts, VelocityMetersPerSec, Cals. Superset/Circuit blocks "
+                        "RPE, RIR, Watts, VelocityMetersPerSec, Cals. Superset/Circuit blocks "
                         "require the same number of sets for every exercise."
                     ),
                 },
@@ -1317,7 +1341,9 @@ TOOLS = [
         description=(
             "Get a strength workout's full detail by ID: blocks, exercises, and "
             "sets with prescribed vs executed values (Reps, WeightKg, …), plus "
-            "RPE, feel and compliance. Get IDs from tp_get_strength_workouts."
+            "RPE, feel, compliance, the comment thread and the private note. Each "
+            "exercise carries its exercise_id for tp_update_strength_workout "
+            "exercise_edits. Get IDs from tp_get_strength_workouts."
         ),
         input_schema={
             "type": "object",
@@ -1328,7 +1354,8 @@ TOOLS = [
     Tool(
         name="tp_update_strength_workout",
         description=(
-            "Update an existing strength workout in place: replace or append blocks, "
+            "Update an existing strength workout in place: move it to another date, "
+            "edit or remove single exercises (exercise_edits), replace or append blocks, "
             "retitle, or mark it complete. Preserves everything else, including "
             "Garmin-derived TSS and the attached FIT file — so this is the correct "
             "way to fill in a device-synced workout that arrived with no structure. "
@@ -1347,6 +1374,20 @@ TOOLS = [
                         "Omit to leave the existing structure untouched."
                     ),
                 },
+                "exercise_edits": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": (
+                        "Partial edits that leave the other exercises untouched. Each item: "
+                        "{id: '<exercise_id from tp_get_strength_workout>', sets?: "
+                        "[{<param>: <value>}, ...] (replaces that exercise's sets), notes?: "
+                        "string, remove?: true (drops the exercise), block?: 0-based block "
+                        "index, needed only when the exercise is in several blocks}. "
+                        "Cannot be combined with blocks."
+                    ),
+                },
+                "date": {"type": "string", "description": "Move the workout to this date, YYYY-MM-DD."},
+                "start_time": {"type": "string", "description": "Planned start time, HH:MM (24-hour)."},
                 "title": {"type": "string", "description": "Optional new title."},
                 "instructions": {"type": "string", "description": "Optional new instructions."},
                 "mode": {
@@ -1364,10 +1405,31 @@ TOOLS = [
                 },
                 "dry_run": {
                     "type": "boolean",
-                    "description": "Report what would change without writing.",
+                    "description": (
+                        "Report what would change without writing, including the resolved "
+                        "exercise titles and set counts."
+                    ),
                 },
             },
             "required": ["workout_id"],
+        },
+    ),
+    Tool(
+        name="tp_copy_strength_workout",
+        description=(
+            "Copy a strength workout to a new date as a fresh, uncompleted plan: same "
+            "blocks, exercises, prescribed sets, notes and instructions. Then adjust "
+            "loads with tp_update_strength_workout exercise_edits. Repeating the call "
+            "creates a duplicate."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "workout_id": {"type": "string", "description": "Source strength workout ID."},
+                "date": {"type": "string", "description": "Target date YYYY-MM-DD."},
+                "title": {"type": "string", "description": "Optional title override."},
+            },
+            "required": ["workout_id", "date"],
         },
     ),
     Tool(
@@ -1377,6 +1439,91 @@ TOOLS = [
             "type": "object",
             "properties": {"workout_id": {"type": "string", "description": "Strength workout ID."}},
             "required": ["workout_id"],
+        },
+    ),
+    Tool(
+        name="tp_get_exercise_history",
+        description=(
+            "Get the athlete's recent history for one strength exercise: the latest "
+            "workouts that used it, newest first, each with prescribed vs executed sets "
+            "(reps, weight, ...). Use it to see progression or pick the next load. "
+            "Exercise IDs from tp_search_exercises or tp_get_custom_exercises."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "exercise_id": {"type": "string", "description": "Exercise ID (built-in or custom)."},
+                "limit": {"type": "integer", "description": "Max workouts, 1-50 (default 10)."},
+            },
+            "required": ["exercise_id"],
+        },
+    ),
+    Tool(
+        name="tp_get_custom_exercises",
+        description=(
+            "List the user's own custom strength exercises (id, title, muscle groups). "
+            "Their IDs work in tp_create_strength_workout and tp_update_strength_workout "
+            "like built-in exercise IDs."
+        ),
+        input_schema={"type": "object", "properties": {}},
+    ),
+    Tool(
+        name="tp_get_custom_exercise",
+        description=(
+            "Get one strength exercise by ID: title, instructions, video URL, "
+            "parameters and muscle groups. Works for custom and built-in IDs."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {"exercise_id": {"type": "string", "description": "Exercise ID."}},
+            "required": ["exercise_id"],
+        },
+    ),
+    Tool(
+        name="tp_save_custom_exercise",
+        description=(
+            "Create a custom strength exercise (no exercise_id) or update one of the "
+            "user's own (with exercise_id; only the fields given change). Returns the "
+            "saved exercise with its ID. Needs a TrainingPeaks Premium account."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "exercise_id": {
+                    "type": "string",
+                    "description": "ID of the custom exercise to update. Omit to create.",
+                },
+                "title": {"type": "string", "description": "Exercise title (required to create, max 128)."},
+                "instructions": {"type": "string", "description": "How to perform the exercise."},
+                "video_url": {"type": "string", "description": "Demo video URL."},
+                "parameters": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Up to 3 set columns, e.g. ['Reps', 'WeightKg']. Allowed: WeightLb, "
+                        "WeightKg, WeightPerSideLb, WeightPerSideKg, Reps, RepsPerSide, Duration, "
+                        "DistanceMeters, DistanceKm, DistanceFt, DistanceYd, DistanceMiles, "
+                        "HeightIn, RPE, RIR. Default on create: Reps + WeightLb."
+                    ),
+                },
+                "primary_muscle_groups": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Abs, Biceps, Calves, Chest, Forearms, Glute, Hamstrings, LowerBack, "
+                        "Quads, Shoulders, Triceps, UpperBack."
+                    ),
+                },
+            },
+        },
+    ),
+    Tool(
+        name="tp_delete_custom_exercise",
+        description="Delete one of the user's custom strength exercises by ID.",
+        input_schema={
+            "type": "object",
+            "properties": {"exercise_id": {"type": "string", "description": "Custom exercise ID."}},
+            "required": ["exercise_id"],
         },
     ),
     Tool(
@@ -1483,6 +1630,8 @@ _ATHLETE_EXEMPT_TOOLS = {
     "tp_get_zone_methods",
     # Offline exercise-library search — not athlete-scoped.
     "tp_search_exercises",
+    "tp_get_custom_exercises", "tp_get_custom_exercise",
+    "tp_save_custom_exercise", "tp_delete_custom_exercise",
     # Coach-scoped (groups belong to the coach, not a targeted athlete).
     "tp_list_groups", "tp_list_athletes_in_group",
     "tp_create_group", "tp_rename_group", "tp_delete_group",
@@ -1516,10 +1665,12 @@ _READ_ONLY_EXTRA = {"tp_auth_status"}
 # follow-up call (update/re-add), so destructiveHint stays False there.
 _DESTRUCTIVE_TOOLS = {
     "tp_delete_availability",
+    "tp_delete_custom_exercise",
     "tp_delete_equipment",
     "tp_delete_event",
     "tp_delete_group",
     "tp_delete_library",
+    "tp_delete_library_item",
     "tp_delete_note",
     "tp_delete_strength_workout",
     "tp_delete_workout",
@@ -1534,6 +1685,7 @@ _NON_IDEMPOTENT_WRITES = {
     "tp_add_note_comment",
     "tp_add_workout_comment",
     "tp_apply_training_plan",
+    "tp_copy_strength_workout",
     "tp_copy_workout",
     "tp_create_availability",
     "tp_create_equipment",
@@ -1546,6 +1698,7 @@ _NON_IDEMPOTENT_WRITES = {
     "tp_create_workout",
     "tp_create_zones",
     "tp_log_metrics",
+    "tp_save_custom_exercise",
     "tp_schedule_library_workout",
     "tp_upload_workout_file",
 }
@@ -1783,11 +1936,43 @@ async def _h_update_strength(args):
         title=args.get("title"), instructions=args.get("instructions"),
         mode=args.get("mode", "replace"),
         mark_complete=bool(args.get("mark_complete", False)),
-        dry_run=bool(args.get("dry_run", False)))
+        dry_run=bool(args.get("dry_run", False)),
+        date=args.get("date"), start_time=args.get("start_time"),
+        exercise_edits=args.get("exercise_edits"))
+
+@_handler("tp_copy_strength_workout")
+async def _h_copy_strength(args):
+    return await tp_copy_strength_workout(
+        workout_id=args["workout_id"], date=args["date"], title=args.get("title"))
 
 @_handler("tp_delete_strength_workout")
 async def _h_delete_strength(args):
     return await tp_delete_strength_workout(workout_id=args["workout_id"])
+
+@_handler("tp_get_exercise_history")
+async def _h_get_exercise_history(args):
+    return await tp_get_exercise_history(
+        exercise_id=args["exercise_id"], limit=args.get("limit", 10))
+
+@_handler("tp_get_custom_exercises")
+async def _h_get_custom_exercises(args):
+    return await tp_get_custom_exercises()
+
+@_handler("tp_get_custom_exercise")
+async def _h_get_custom_exercise(args):
+    return await tp_get_custom_exercise(exercise_id=args["exercise_id"])
+
+@_handler("tp_save_custom_exercise")
+async def _h_save_custom_exercise(args):
+    return await tp_save_custom_exercise(
+        title=args.get("title"), exercise_id=args.get("exercise_id"),
+        instructions=args.get("instructions"), video_url=args.get("video_url"),
+        parameters=args.get("parameters"),
+        primary_muscle_groups=args.get("primary_muscle_groups"))
+
+@_handler("tp_delete_custom_exercise")
+async def _h_delete_custom_exercise(args):
+    return await tp_delete_custom_exercise(exercise_id=args["exercise_id"])
 
 # --- Fitness & Summary ---
 @_handler("tp_get_fitness")
@@ -2002,6 +2187,10 @@ async def _h_create_lib(args): return await tp_create_library(name=args["name"])
 
 @_handler("tp_delete_library")
 async def _h_delete_lib(args): return await tp_delete_library(library_id=args["library_id"])
+
+@_handler("tp_delete_library_item")
+async def _h_delete_lib_item(args):
+    return await tp_delete_library_item(library_id=args["library_id"], item_id=args["item_id"])
 
 @_handler("tp_create_library_item")
 async def _h_create_lib_item(args):

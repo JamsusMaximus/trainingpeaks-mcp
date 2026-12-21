@@ -10,6 +10,7 @@ from tp_mcp.tools.library import (
     tp_create_library,
     tp_create_library_item,
     tp_delete_library,
+    tp_delete_library_item,
     tp_get_libraries,
     tp_get_library_items,
     tp_schedule_library_workout,
@@ -102,6 +103,29 @@ class TestDeleteLibrary:
             result = await tp_delete_library("1")
 
         assert result["success"] is True
+
+
+class TestDeleteLibraryItem:
+    @pytest.mark.asyncio
+    async def test_delete(self):
+        with patch("tp_mcp.tools.library.TPClient") as mock_client:
+            mock_instance = AsyncMock()
+            mock_instance.ensure_athlete_id = AsyncMock(return_value=123)
+            mock_instance.delete = AsyncMock(return_value=APIResponse(success=True, data=None))
+            mock_client.return_value.__aenter__.return_value = mock_instance
+
+            result = await tp_delete_library_item("3995463", "15681871")
+
+        assert result["success"] is True
+        mock_instance.delete.assert_awaited_once_with(
+            "/exerciselibrary/v1/libraries/3995463/items/15681871")
+
+    @pytest.mark.asyncio
+    async def test_invalid_id_makes_no_call(self):
+        with patch("tp_mcp.tools.library.TPClient") as mock_client:
+            result = await tp_delete_library_item("1", "abc")
+        assert result["error_code"] == "VALIDATION_ERROR"
+        mock_client.assert_not_called()
 
 
 class TestCreateLibraryItem:
