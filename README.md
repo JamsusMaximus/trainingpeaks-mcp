@@ -1,5 +1,7 @@
 # TrainingPeaks MCP Server
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-jamsusmaximus-trainingpeaks-mcp-cd88104a/badge.svg)](https://www.tensorblock.co/mcp/servers/github-jamsusmaximus-trainingpeaks-mcp-cd88104a)
+
 <a href="https://glama.ai/mcp/servers/@JamsusMaximus/TrainingPeaks-MCP">
   <img width="380" height="200" src="https://glama.ai/mcp/servers/@JamsusMaximus/TrainingPeaks-MCP/badge" alt="TrainingPeaks MCP server" />
 </a>
